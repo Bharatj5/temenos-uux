@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Shares Split Demo</title>
+  <link href="https://developer.temenos.com/uux/base.css" rel="stylesheet" />
+  <script src="https://developer.temenos.com/uux/unified-ux-web.min.js"></script>
+</head>
+<body>
+  <uwc-flex-table id="shares-table"></uwc-flex-table>
+
+  <script>
+    const tableElem = document.getElementById('shares-table');
+
+    const columnSpecs = [
+      { label: 'Share', fieldName: 'share' },
+      {
+        label: 'Quantity',
+        fieldName: 'quantity',
+        renderFieldValueAsHtml: true
+      }
+    ];
+
+    // Store original parent quantities for recalculation
+    const originalQuantities = {
+      'AAPL': 100,
+      'GOOG': 50
+    };
+
+    // Data model now includes an 'actions' array on each object
+    // to control actions on a per-row basis.
+    let dataRecords = [
+      { id: 'AAPL', share: 'Apple Inc.', quantity: 100, _is_split_child: false, actions: [{ actionId: 'split', title: 'Split' }] },
+      { id: 'GOOG', share: 'Alphabet Inc.', quantity: 50, _is_split_child: false, actions: [{ actionId: 'split', title: 'Split' }] }
+    ];
+
+    /**
+     * This function is now attached to the window object to be globally accessible.
+     * It is called directly from the onchange attribute of the amount field.
+     * @param {Event} event - The input event from the amount field.
+     * @param {string} recordId - The ID of the record being changed.
+     */
+    window.updateRemainingQty = function(event, recordId) {
+      const newValue = parseFloat(event.target.value) || 0;
+      const recordIdx = dataRecords.findIndex(r => r.id === recordId);
+      if (recordIdx === -1) return;
+
+      // 1. Update the quantity of the child row in our data model.
+      dataRecords[recordIdx].quantity = newValue;
+
+      // 2. Find and update the corresponding parent row.
+      const parentId = recordId.split('_')[0];
+      const parentIdx = dataRecords.findIndex(r => r.id === parentId && !r._is_split_child);
+
+      if (parentIdx !== -1) {
+        const childRows = dataRecords.filter(r => r.id.startsWith(parentId + '_'));
+        const totalChildQty = childRows.reduce((sum, c) => sum + c.quantity, 0);
+        dataRecords[parentIdx].quantity = originalQuantities[parentId] - totalChildQty;
+      }
+
+      // 3. Re-render the entire table to show the changes.
+      refreshTable();
+    };
+
+    /**
+     * Renders the content for the 'Quantity' cell.
+     * Now adds an explicit onchange attribute to the amount field.
+     */
+    function renderQuantityCell(record) {
+      if (record._is_split_child) {
+        return `
+          <uwc-amount-field
+            value="${record.quantity}"
+            currency="USD"
+            style="width:120px"
+            data-record-id="${record.id}"
+            onchange="window.updateRemainingQty(event, '${record.id}')">
+          </uwc-amount-field>
+        `;
+      } else {
+        const originalTotal = originalQuantities[record.id];
+        // A parent is considered "split" if its 'actions' array is empty.
+        const isSplit = record.actions.length === 0;
+
+        if (isSplit && originalTotal !== undefined) {
+          const sumOfChildren = originalTotal - record.quantity;
+          const percentage = originalTotal > 0 ? (sumOfChildren / originalTotal) * 100 : 0;
+
+          return `
+            <div>
+              <div>Remaining: <b>${record.quantity.toFixed(2)}</b></div>
+              <div style="font-size: 0.8em; color: #555;" title="Sum of children / Original total">
+                  (${sumOfChildren.toFixed(2)} of ${originalTotal} / ${percentage.toFixed(1)}% allocated)
+              </div>
+            </div>
+          `;
+        } else {
+          return `<span>${record.quantity}</span>`;
+        }
+      }
+    }
+
+    /**
+     * Re-renders the table with the current data from dataRecords.
+     */
+    function refreshTable() {
+      const displayRecords = dataRecords.map(r => ({
+        ...r,
+        quantity: renderQuantityCell(r)
+      }));
+
+      // **FIX:** Define all possible actions, then use a function to hide them conditionally.
+      tableElem.tableSpec = {
+        primaryKeyFieldName: 'id',
+        columnSpecs,
+        dataRecords: displayRecords,
+        recordLevelActionSpecs: [
+            { actionId: 'split', title: 'Split' },
+            { actionId: 'remove', title: 'Remove' }
+        ],
+        isRecordLevelActionHidden: (action, record) => {
+            if (action.actionId === 'split') {
+                // Hide 'split' if it's a child row, or if the parent has already been split.
+                return record._is_split_child || record.actions.length === 0;
+            }
+            if (action.actionId === 'remove') {
+                // Hide 'remove' if it's a parent row (i.e., not a child).
+                return !record._is_split_child;
+            }
+            return true; // Hide any other unexpected actions.
+        }
+      };
+    }
+
+    // Initial render of the table on page load.
+    refreshTable();
+
+    /**
+     * Handles actions like 'split' and 'remove'.
+     */
+    tableElem.addEventListener('recordLevelActionInvoked', (e) => {
+      const { actionId, dataRecord } = e.detail;
+
+      if (actionId === 'split') {
+        const parentIdx = dataRecords.findIndex(r => r.id === dataRecord.id);
+        if (parentIdx !== -1) {
+          const parent = dataRecords[parentIdx];
+          // Clear the parent's actions to indicate it has been split.
+          parent.actions = [];
+
+          const child1 = { id: parent.id + '_1', share: parent.share, quantity: originalQuantities[parent.id] * 0.6, _is_split_child: true, actions: [{ actionId: 'remove', title: 'Remove' }] };
+          const child2 = { id: parent.id + '_2', share: parent.share, quantity: originalQuantities[parent.id] * 0.4, _is_split_child: true, actions: [{ actionId: 'remove', title: 'Remove' }] };
+
+          dataRecords.splice(parentIdx + 1, 0, child1, child2);
+          const totalChildQty = child1.quantity + child2.quantity;
+          parent.quantity = originalQuantities[parent.id] - totalChildQty;
+          refreshTable();
+        }
+      }
+
+      if (actionId === 'remove') {
+        const idx = dataRecords.findIndex(r => r.id === dataRecord.id);
+        if (idx !== -1) {
+          const parentId = dataRecords[idx].id.split('_')[0];
+          dataRecords.splice(idx, 1);
+
+          // After removing a child, find the parent and update its quantity.
+          const parentIdx = dataRecords.findIndex(r => r.id === parentId && !r._is_split_child);
+          if (parentIdx !== -1) {
+              const childRows = dataRecords.filter(r => r.id.startsWith(parentId + '_'));
+              const totalChildQty = childRows.reduce((sum, c) => sum + c.quantity, 0);
+              dataRecords[parentIdx].quantity = originalQuantities[parentId] - totalChildQty;
+          }
+          refreshTable();
+        }
+      }
+    });
+
+  </script>
+</body>
+</html>
